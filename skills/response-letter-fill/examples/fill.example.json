@@ -1,0 +1,31 @@
+{
+  "slots": {
+    "E1": {
+      "response": [
+        "We sincerely thank the Editor for the constructive comments and the opportunity to revise our manuscript.",
+        "Specifically, we have revised Section II, added Table III and Fig. 4, and expanded the case studies in Section V.",
+        "Detailed responses to all reviewer comments are provided below."
+      ]
+    },
+    "R1C1": {
+      "response": [
+        "Thank you for this comment. In the revised manuscript, we have clarified the novelty of the proposed method compared with [12].",
+        "Specifically, Section I now ..."
+      ],
+      "revisions": [
+        {"location": "Section I", "blocks": ["B003"]},
+        {"location": "Table I", "blocks": ["B010", "B011"]}
+      ]
+    },
+    "R1C2": {
+      "response": ["Thank you for this suggestion. We have added the IEEE 118-bus system ... [[CHECK: confirm the computation times reported in Table IV]]"],
+      "revisions": [
+        {"blocks": [{"id": "B020", "mode": "paragraph"}, {"id": "B021", "mode": "marked"}]},
+        {"location": "Fig. 6", "blocks": ["B024", "B025"]}
+      ]
+    },
+    "R2C1": {
+      "response": ["Thank you for your positive feedback and for the time spent reviewing our manuscript."]
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "manuscript_number": "TSMC-25-01-0123",
+  "manuscript_number_label": "Manuscript ID",
+  "paper_title": "An Example Paper Title for the Scaffold Skill",
+  "editors": [
+    {
+      "name": "Associate Editor",
+      "leading": [
+        "The reviewers found the topic relevant but raised concerns about the experimental validation. Please address all comments carefully."
+      ],
+      "comments": []
+    }
+  ],
+  "reviewers": [
+    {
+      "number": 1,
+      "leading": ["This paper proposes a method for X. The idea is interesting; however, the following points should be addressed:"],
+      "comments": [
+        {"source_label": "1", "text": ["The novelty compared with [12] is unclear."]},
+        {"source_label": "2", "text": ["The case study uses only the IEEE 14-bus system.", "Larger systems should be tested."]},
+        {"source_label": "1", "group": "Minor comments:", "text": ["Fig. 3 is hard to read."]}
+      ]
+    },
+    {
+      "number": 2,
+      "leading": ["The authors have addressed my concerns. I have no further comments."],
+      "comments": []
+    }
+  ],
+  "expected_counts": {"E1": 0, "R1": 3, "R2": 0}
+}

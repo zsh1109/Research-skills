@@ -66,7 +66,9 @@ CHALLENGE_MARKERS = (b"just a moment", b"cf-chl", b"challenge-platform", b"captc
 PROBE_NATURE_DOI = "10.1038/s41560-019-0356-8"   # Nature Energy research article
 PROBE_IEEE_ARNUMBER = "7725528"                  # IEEE Trans. Power Syst. 2017 article
 PROBE_WILEY_DOI = "10.1002/2050-7038.12124"      # Int. Trans. Electr. Energy Syst. 2019 article
-CONFIG_KEYS = ("elsevier_api_key", "elsevier_insttoken", "wiley_tdm_token", "openalex_mailto")
+SECRET_KEYS = ("elsevier_api_key", "elsevier_insttoken", "wiley_tdm_token")
+PLAIN_KEYS = ("download_root", "browser_channel", "watch_dirs", "openalex_mailto")
+CONFIG_KEYS = SECRET_KEYS + PLAIN_KEYS
 
 
 # ----------------------------------------------------------------------------- utils
@@ -237,9 +239,25 @@ def parse_inputs(args: list[str]) -> list[str]:
 
 
 def cmd_resolve(a) -> None:
+    uniq, unresolved = resolve_refs(parse_inputs(a.inputs), a.min_sim)
+    save_json(Path(a.output), {"created": now(), "items": uniq, "unresolved": unresolved})
+    print(f"resolved {len(uniq)} item(s), {len(unresolved)} unresolved -> {a.output}")
+    print_resolved(uniq, unresolved)
+
+
+def print_resolved(uniq: list[dict], unresolved: list[dict]) -> None:
+    for it in uniq:
+        print(f"  {it['doi']} | {it['first_author']} {it['year']} | {it['title'][:70]}")
+    for u in unresolved:
+        print(f"  UNRESOLVED: {u['input'][:80]}")
+        for c in u["candidates"]:
+            print(f"     candidate {c['doi']} (score {c['score']}): {c['title'][:70]}")
+
+
+def resolve_refs(refs: list[str], min_sim: float = 0.6) -> tuple[list[dict], list[dict]]:
     http = Http(delay=1.0)
     items, unresolved = [], []
-    for ref in parse_inputs(a.inputs):
+    for ref in refs:
         m = DOI_RE.search(ref)
         if m:
             doi = norm_doi(m.group(0))
@@ -253,7 +271,7 @@ def cmd_resolve(a) -> None:
             continue
         cands = crossref_search(http, ref)
         best = cands[0] if cands else None
-        if best and similarity(ref, (best.get("title") or [""])[0]) >= a.min_sim:
+        if best and similarity(ref, (best.get("title") or [""])[0]) >= min_sim:
             items.append(item_from_crossref(best, ref))
         elif best and len(norm_text(ref).split()) > 15 and best.get("score", 0) >= 60:
             # a full reference string: titles are only part of it, rely on the Crossref score
@@ -267,14 +285,7 @@ def cmd_resolve(a) -> None:
         if it["doi"] not in seen:
             seen.add(it["doi"])
             uniq.append(it)
-    save_json(Path(a.output), {"created": now(), "items": uniq, "unresolved": unresolved})
-    print(f"resolved {len(uniq)} item(s), {len(unresolved)} unresolved -> {a.output}")
-    for it in uniq:
-        print(f"  {it['doi']} | {it['first_author']} {it['year']} | {it['title'][:70]}")
-    for u in unresolved:
-        print(f"  UNRESOLVED: {u['input'][:80]}")
-        for c in u["candidates"]:
-            print(f"     candidate {c['doi']} (score {c['score']}): {c['title'][:70]}")
+    return uniq, unresolved
 
 
 # ----------------------------------------------------------------------------- access check
@@ -596,6 +607,8 @@ def summary(items: list[dict]) -> None:
             print(f"  needs browser: {it.get('landing')} | {it.get('title', '')[:60]}")
         elif it.get("status") == "not_subscribed":
             print(f"  not subscribed here: {it.get('landing')} | {it.get('title', '')[:60]}")
+        elif it.get("status") == "needs_manual":
+            print(f"  needs a click in your browser (assist): https://doi.org/{it['doi']} | {it.get('title', '')[:60]}")
 
 
 # ----------------------------------------------------------------------------- queue
@@ -618,7 +631,8 @@ def cmd_queue(a) -> None:
         for x in q[: a.max]:
             by_dest.setdefault(x["dest"], []).append({**x, "status": "pending"})
         for d, items in by_dest.items():
-            for it in run_fetch(items, Path(d), a):
+            process(items, Path(d), a)
+            for it in items:
                 if it["status"] != "downloaded":
                     old = next(x for x in q if x["doi"] == it["doi"] and x["dest"] == d)
                     old["last_note"] = it.get("note", "")
@@ -640,6 +654,56 @@ def pdf_text(path: Path, pages: int = 2) -> str:
         return ""
 
 
+def file_matching_pdf(p: Path, pending: list[dict], moved: set, man: dict | None, verbose: bool = False) -> dict | None:
+    """Match a browser-downloaded PDF to a pending item (DOI in name/text, else title) and file it."""
+    try:
+        head = p.read_bytes()[:5]
+    except OSError:
+        return None  # still being written
+    if head != b"%PDF-":
+        if verbose:
+            print(f"  skip (not a PDF): {p.name}")
+        return None
+    text = pdf_text(p)
+    name_l = p.name.lower()
+    hit = None
+    for x in pending:
+        if x["doi"] in moved:
+            continue
+        doi = x["doi"]
+        suffix = doi.split("/", 1)[1]
+        if doi in text.lower() or suffix.replace("/", "_") in name_l or suffix in name_l:
+            hit = x
+            break
+    if hit is None and text:
+        nt = norm_text(text)
+        for x in pending:
+            if x["doi"] in moved or not x.get("title"):
+                continue
+            if norm_text(x["title"]) and norm_text(x["title"])[:80] in nt:
+                hit = x
+                break
+    if hit is None:
+        if verbose:
+            print(f"  no match: {p.name}")
+        return None
+    dest = Path(hit["dest"])
+    dest.mkdir(parents=True, exist_ok=True)
+    target = dest / safe_name(hit)
+    if target.exists():
+        target = dest / (target.stem + "__browser.pdf")
+    shutil.move(str(p), target)
+    moved.add(hit["doi"])
+    it = {**hit, "status": "downloaded", "source": "browser_manual", "file": str(target), "note": f"from {p.name}"}
+    log_row(dest, it)
+    if man:
+        for m in man["items"]:
+            if m["doi"] == hit["doi"]:
+                m.update(status="downloaded", source="browser_manual", file=str(target), note=f"from {p.name}")
+    print(f"  {p.name} -> {target}")
+    return hit
+
+
 def cmd_organize(a) -> None:
     downloads = Path(a.downloads).expanduser() if a.downloads else Path.home() / "Downloads"
     cutoff = time.time() - a.since * 60
@@ -652,68 +716,387 @@ def cmd_organize(a) -> None:
     if not pending:
         print("nothing pending to match (queue/manifest)")
     print(f"{len(pdfs)} recent PDF(s) in {downloads}; {len(pending)} pending item(s)")
-    moved = set()
+    moved: set[str] = set()
     for p in pdfs:
-        head = p.read_bytes()[:5]
-        if head != b"%PDF-":
-            print(f"  skip (not a PDF): {p.name}")
-            continue
-        text = pdf_text(p)
-        name_l = p.name.lower()
-        hit = None
-        for x in pending:
-            if x["doi"] in moved:
-                continue
-            doi = x["doi"]
-            suffix = doi.split("/", 1)[1]
-            if doi in text.lower() or suffix.replace("/", "_") in name_l or suffix in name_l:
-                hit = x
-                break
-        if hit is None and text:
-            nt = norm_text(text)
-            for x in pending:
-                if x["doi"] in moved or not x.get("title"):
-                    continue
-                if norm_text(x["title"]) and norm_text(x["title"])[:80] in nt:
-                    hit = x
-                    break
-        if hit is None:
-            print(f"  no match: {p.name}")
-            continue
-        dest = Path(hit["dest"])
-        dest.mkdir(parents=True, exist_ok=True)
-        target = dest / safe_name(hit)
-        if target.exists():
-            target = dest / (target.stem + "__browser.pdf")
-        shutil.move(str(p), target)
-        moved.add(hit["doi"])
-        it = {**hit, "status": "downloaded", "source": "browser", "file": str(target), "note": f"from {p.name}"}
-        log_row(dest, it)
-        if man:
-            for m in man["items"]:
-                if m["doi"] == hit["doi"]:
-                    m.update(status="downloaded", source="browser", file=str(target))
-        print(f"  {p.name} -> {target}")
+        file_matching_pdf(p, pending, moved, man, verbose=True)
     if moved:
         save_json(QUEUE_FILE, [x for x in q if x["doi"] not in moved])
         if man:
             save_json(Path(a.manifest), man)
+            if a.dest:
+                write_report(Path(a.dest).expanduser().resolve(), man)
     print(f"filed {len(moved)} PDF(s)")
+
+
+# ----------------------------------------------------------------------------- browser channel
+# Publishers whose sites show a bot check to *automated* browsers: never try to get past it.
+# These go to `assist` (the user's own browser) or to the official API when a key is set.
+AUTOMATION_BLOCKED = ("10.1016",)  # Elsevier / ScienceDirect
+PAGE_CHALLENGE = ("just a moment", "are you a robot", "verify you are human", "captcha", "checking your browser", "请稍候")
+PAGE_LOGIN = ("access through your institution", "institutional login", "get access", "buy article",
+              "buy this article", "purchase pdf", "log in to", "sign in to")
+
+
+def browser_missing() -> str | None:
+    try:
+        import playwright.sync_api  # noqa: F401
+        return None
+    except Exception:
+        return "Playwright is not installed: run `pip install playwright` (uses your installed Chrome)"
+
+
+def prepare_profile(profile: Path) -> None:
+    """Make the dedicated browser profile download PDFs instead of opening its viewer."""
+    pref = profile / "Default" / "Preferences"
+    pref.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        p = json.loads(pref.read_text(encoding="utf-8"))
+    except Exception:
+        p = {}
+    p.setdefault("plugins", {})["always_open_pdf_externally"] = True
+    p.setdefault("download", {})["prompt_for_download"] = False
+    pref.write_text(json.dumps(p), encoding="utf-8")
+
+
+def page_text(page) -> str:
+    try:
+        return (page.title() + " " + page.inner_text("body", timeout=5000)[:6000]).lower()
+    except Exception:
+        return ""
+
+
+def wait_for_human(page, label: str, limit: float, markers=PAGE_CHALLENGE, message: str = "") -> bool:
+    """Wait (polling) until the verification / login page is gone. The user does it; we never do."""
+    if not any(m in page_text(page) for m in markers):
+        return True
+    print(f"   [{label}] {message or 'the site shows a verification page'}: please handle it in the browser window "
+          f"(waiting up to {int(limit)} s)", flush=True)
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        time.sleep(3)
+        if not any(m in page_text(page) for m in markers):
+            return True
+    return False
+
+
+def browser_pdf_url(page, it: dict) -> str | None:
+    doi = it["doi"]
+    prefix, _, suffix = doi.partition("/")
+    if prefix in ("10.1002", "10.1111", "10.1049"):
+        return f"https://onlinelibrary.wiley.com/doi/pdfdirect/{doi}?download=true"
+    if prefix == "10.1109":
+        m = re.search(r"/document/(\d+)", page.url)
+        return f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={m.group(1)}" if m else None
+    if prefix == "10.1038":
+        return f"https://www.nature.com/articles/{suffix}.pdf"
+    if prefix in ("10.1007", "10.1186"):
+        return f"https://link.springer.com/content/pdf/{doi}.pdf"
+    try:
+        meta = page.query_selector('meta[name="citation_pdf_url"]')
+        if meta and meta.get_attribute("content"):
+            return urllib.parse.urljoin(page.url, meta.get_attribute("content"))
+    except Exception:
+        pass
+    return None
+
+
+def browser_try_download(page, url: str, timeout_ms: int = 45000) -> bytes | None:
+    try:
+        with page.expect_download(timeout=timeout_ms) as d:
+            try:
+                page.goto(url, wait_until="commit", timeout=timeout_ms)
+            except Exception as e:  # a navigation that turns into a download raises here
+                if "Download is starting" not in str(e) and "ERR_ABORTED" not in str(e):
+                    raise
+        return Path(d.value.path()).read_bytes()
+    except Exception:
+        return None
+
+
+def run_browser(items: list[dict], dest: Path, a) -> None:
+    """Download in a visible, dedicated Chrome window. Logins and bot checks are left to the user."""
+    from playwright.sync_api import sync_playwright
+    cfg = config()
+    profile = HOME / "browser-profile"
+    prepare_profile(profile)
+    wait_s = getattr(a, "human_wait", 180)
+    print(f"opening a browser window for {len(items)} item(s) (profile {profile})")
+    with sync_playwright() as pw:
+        try:
+            ctx = pw.chromium.launch_persistent_context(str(profile), channel=cfg.get("browser_channel") or "chrome",
+                                                        headless=False, accept_downloads=True)
+        except Exception:
+            ctx = pw.chromium.launch_persistent_context(str(profile), headless=False, accept_downloads=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        for i, it in enumerate(items, 1):
+            if i > 1:
+                time.sleep(a.delay + random.uniform(0, 2))
+            doi, notes, data = it["doi"], [], None
+            try:
+                page.goto("https://doi.org/" + doi, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(2500)
+                if not wait_for_human(page, doi, wait_s):
+                    notes.append("verification page not cleared")
+                else:
+                    url = browser_pdf_url(page, it)
+                    if not url:
+                        notes.append("no PDF link found on the article page")
+                    else:
+                        data = browser_try_download(page, url)
+                        if data is None and any(m in page_text(page) for m in PAGE_CHALLENGE):
+                            if wait_for_human(page, doi, wait_s):
+                                data = browser_try_download(page, url)
+                        if data is None and any(m in page_text(page) for m in PAGE_LOGIN):
+                            # institutional login (off campus): the user signs in in the window
+                            t0 = time.time()
+                            print(f"   [{doi}] sign in via 'Access through your institution' in the browser window "
+                                  f"(waiting up to {int(wait_s)} s)", flush=True)
+                            while data is None and time.time() - t0 < wait_s:
+                                time.sleep(15)
+                                data = browser_try_download(page, url, timeout_ms=20000)
+                        if data is None:
+                            notes.append("browser download did not start (no access or blocked)")
+            except Exception as e:
+                notes.append(f"browser error: {type(e).__name__}: {str(e)[:120]}")
+            if data and data.startswith(b"%PDF") and len(data) > 10_000 and (pdf_pages(data) or 2) >= 2:
+                p = write_pdf(dest, it, data)
+                it.update(status="downloaded", source="browser_auto", file=str(p), note="automated browser window")
+            else:
+                if data:
+                    notes.append("downloaded file is not a full PDF")
+                it.update(status="needs_manual", note=" | ".join(notes)[:400] + " | " + (it.get("note") or "")[:200])
+            log_row(dest, it)
+            print(f"[browser {i}/{len(items)}] {'OK ' if it['status'] == 'downloaded' else '-> '} {doi} | {it['status']}")
+        ctx.close()
+
+
+# ----------------------------------------------------------------------------- one-shot command
+def slugify(topic: str) -> str:
+    s = unicodedata.normalize("NFKD", topic or "").encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s[:60].rstrip("-") or "papers"
+
+
+def job_folder(root: Path, date: str, topic: str) -> Path:
+    base = root / f"{date}-{slugify(topic)}"
+    folder, k = base, 2
+    while folder.exists() and any(folder.iterdir()):
+        folder = Path(f"{base}-{k}")
+        k += 1
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def process(items: list[dict], folder: Path, a) -> None:
+    """Script channels, then the automated browser for what is left (except publishers that block it)."""
+    run_fetch(items, folder, a)
+    left = [it for it in items if it.get("status") == "needs_browser"]
+    auto = [it for it in left if it["doi"].split("/", 1)[0] not in AUTOMATION_BLOCKED]
+    for it in left:
+        if it not in auto:
+            it.update(status="needs_manual",
+                      note="Elsevier blocks automated browsers: run `assist` (you click Download in your own browser) "
+                           "or set an Elsevier API key | " + (it.get("note") or "")[:300])
+    if auto and getattr(a, "browser", "auto") != "off":
+        why = browser_missing()
+        if why:
+            print("browser channel skipped:", why)
+            for it in auto:
+                it.update(status="needs_manual", note=why + " | " + (it.get("note") or "")[:300])
+        else:
+            run_browser(auto, folder, a)
+    elif auto:
+        for it in auto:
+            it["status"] = "needs_manual"
+
+
+def write_report(folder: Path, man: dict) -> Path:
+    items = man["items"]
+    rows = []
+    for i, it in enumerate(items, 1):
+        loc = Path(it["file"]).name if it.get("file") else f"https://doi.org/{it['doi']}"
+        rows.append(f"| {i} | {it.get('status')} | {it.get('source', '')} | {loc} | "
+                    f"{(it.get('first_author') or '')} {it.get('year') or ''}: {(it.get('title') or '')[:80]} |")
+    c: dict[str, int] = {}
+    for it in items:
+        c[it.get("status", "?")] = c.get(it.get("status", "?"), 0) + 1
+    manual = [it for it in items if it.get("status") == "needs_manual"]
+    notsub = [it for it in items if it.get("status") == "not_subscribed"]
+    lines = [f"# Download report: {man.get('topic', '')}", "",
+             f"- Folder: `{folder}`", f"- Created: {man.get('created', '')}",
+             "- Summary: " + ", ".join(f"{k} = {v}" for k, v in sorted(c.items())), "",
+             "| # | Status | Source | File / link | Paper |", "|---|---|---|---|---|", *rows, ""]
+    if man.get("unresolved"):
+        lines += ["## Inputs that could not be matched to a DOI (confirm before downloading)", ""]
+        for u in man["unresolved"]:
+            cands = "; ".join(f"{c['doi']} ({c['title'][:60]})" for c in u["candidates"][:3])
+            lines.append(f"- {u['input'][:120]} -> candidates: {cands or 'none'}")
+        lines.append("")
+    if manual or notsub:
+        lines += ["## Next steps", ""]
+    if manual:
+        lines.append(f"- {len(manual)} paper(s) need a click in your own browser: run "
+                     f"`paperdl.py assist \"{folder}\"` (opens the pages, files the PDFs you download).")
+    if notsub:
+        lines.append(f"- {len(notsub)} paper(s) are not subscribed on this network: try the other institution's "
+                     "network/VPN, interlibrary loan, or ask the authors.")
+    path = folder / "report.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def write_bib(items: list[dict], path: Path) -> int:
+    http = Http(delay=1.0)
+    out = []
+    for it in items:
+        st, _, _, body = http.get("https://doi.org/" + it["doi"], {"Accept": "application/x-bibtex"})
+        if st == 200 and body.strip().startswith(b"@"):
+            out.append(body.decode("utf-8", "ignore").strip())
+    path.write_text("\n\n".join(out) + "\n", encoding="utf-8")
+    return len(out)
+
+
+def cmd_get(a) -> None:
+    cfg = config()
+    root = Path(a.root or cfg.get("download_root") or Path.cwd()).expanduser()
+    date = a.date or dt.date.today().isoformat()
+    folder = job_folder(root, date, a.topic)
+    print(f"job folder: {folder}")
+    items, unresolved = resolve_refs(parse_inputs(a.inputs), a.min_sim)
+    man = {"created": now(), "topic": a.topic, "folder": str(folder), "items": items, "unresolved": unresolved}
+    mpath = folder / "manifest.json"
+    save_json(mpath, man)
+    print(f"resolved {len(items)} item(s), {len(unresolved)} unresolved")
+    print_resolved(items, unresolved)
+    if len(items) > a.max:
+        print(f"note: only the first {a.max} item(s) are fetched in this run (use --max to change)")
+    process(items, folder, a)
+    save_json(mpath, man)
+    left = [it for it in items if it.get("status") in ("needs_manual", "needs_browser", "not_subscribed", "failed")]
+    if left and not a.no_queue:
+        print(f"queued {queue_add(left, folder)} item(s) for later -> {QUEUE_FILE}")
+    if not a.no_bib and items:
+        print(f"references.bib: {write_bib(items, folder / 'references.bib')} entries")
+    rep = write_report(folder, man)
+    summary(items)
+    print(f"report: {rep}")
+
+
+# ----------------------------------------------------------------------------- assist (user's own browser)
+def browser_prefs() -> list[tuple[str, dict]]:
+    """Read (never write) the user's own Chrome / Edge default-profile preferences."""
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    cands = [("Chrome", base / "Google" / "Chrome" / "User Data" / "Default" / "Preferences"),
+             ("Edge", base / "Microsoft" / "Edge" / "User Data" / "Default" / "Preferences"),
+             ("Chrome", Path.home() / "Library" / "Application Support" / "Google" / "Chrome" / "Default" / "Preferences"),
+             ("Chrome", Path.home() / ".config" / "google-chrome" / "Default" / "Preferences")]
+    out = []
+    for name, p in cands:
+        try:
+            out.append((name, json.loads(p.read_text(encoding="utf-8"))))
+        except Exception:
+            pass
+    return out
+
+
+def watch_dirs(folder: Path, extra: str | None) -> list[Path]:
+    dirs = [folder, Path.home() / "Downloads", Path.home() / "Desktop", Path.home() / "OneDrive" / "Desktop"]
+    for _, pr in browser_prefs():
+        d = (pr.get("download") or {}).get("default_directory") or (pr.get("savefile") or {}).get("default_directory")
+        if d:
+            dirs.append(Path(d))
+    for d in filter(None, (extra or "").split(";") + (config().get("watch_dirs") or "").split(";")):
+        dirs.append(Path(d).expanduser())
+    seen, out = set(), []
+    for d in dirs:
+        try:
+            r = d.resolve()
+        except Exception:
+            continue
+        if r.is_dir() and str(r).lower() not in seen:
+            seen.add(str(r).lower())
+            out.append(r)
+    return out
+
+
+def one_click_tips() -> list[str]:
+    tips = []
+    for name, pr in browser_prefs():
+        if not (pr.get("plugins") or {}).get("always_open_pdf_externally"):
+            fix = ("open chrome://settings/content/pdfDocuments and choose 'Download PDFs'" if name == "Chrome"
+                   else "open edge://settings/content/pdfDocuments and turn on 'Always download PDF files'")
+            tips.append(f"{name} opens PDFs in a viewer, so saving needs a second click. One-time fix: {fix}.")
+        if (pr.get("download") or {}).get("prompt_for_download"):
+            tips.append(f"{name} asks where to save each file. One-time fix: in its download settings turn off "
+                        "'Ask where to save each file before downloading'.")
+    return tips
+
+
+def assist_url(it: dict, http: Http) -> str:
+    """Open the PDF itself when the publisher allows it in a normal browser; else the article page."""
+    doi = it["doi"]
+    prefix, _, suffix = doi.partition("/")
+    if prefix in ("10.1002", "10.1111", "10.1049"):
+        return f"https://onlinelibrary.wiley.com/doi/pdfdirect/{doi}?download=true"
+    if prefix == "10.1109":
+        arn = ieee_arnumber(http, doi)
+        if arn:
+            return f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={arn}"
+    if prefix == "10.1038":
+        return f"https://www.nature.com/articles/{suffix}.pdf"
+    if prefix in ("10.1007", "10.1186"):
+        return f"https://link.springer.com/content/pdf/{doi}.pdf"
+    return f"https://doi.org/{doi}"  # Elsevier and others: the article page, click 'View PDF' once
+
+
+def cmd_assist(a) -> None:
+    """Open the pending papers in the user's normal browser and file the PDFs they download."""
+    import webbrowser
+    folder = Path(a.folder).expanduser().resolve()
+    mpath = folder / "manifest.json"
+    man = load_json(mpath, None)
+    if not man:
+        sys.exit(f"no manifest.json in {folder}")
+    pending = [{**it, "dest": str(folder)} for it in man["items"] if it.get("status") in ("needs_manual", "needs_browser")]
+    if not pending:
+        print("nothing waiting for a manual download")
+        return
+    dirs = watch_dirs(folder, a.downloads)
+    for tip in one_click_tips():
+        print("TIP:", tip)
+    http = Http(delay=1.0)
+    start = time.time() - 5
+    for it in pending:
+        url = assist_url(it, http)
+        webbrowser.open(url)
+        print(f"  opened {url}")
+        time.sleep(1.5)
+    print(f"opened {len(pending)} tab(s) in your browser. In each tab click 'View PDF' / 'Download PDF' once "
+          f"(PDF links usually download by themselves). I file each PDF wherever you save it "
+          f"({', '.join(str(d) for d in dirs)}); waiting up to {a.minutes} min.", flush=True)
+    moved: set[str] = set()
+    deadline = time.time() + a.minutes * 60
+    while time.time() < deadline and len(moved) < len(pending):
+        for d in dirs:
+            for p in d.glob("*.pdf"):
+                try:
+                    if p.stat().st_mtime >= start:
+                        file_matching_pdf(p, pending, moved, man)
+                except (FileNotFoundError, PermissionError):
+                    pass
+        time.sleep(3)
+    save_json(mpath, man)
+    q = load_json(QUEUE_FILE, [])
+    save_json(QUEUE_FILE, [x for x in q if not (x["doi"] in moved and Path(x["dest"]).resolve() == folder)])
+    write_report(folder, man)
+    print(f"filed {len(moved)} of {len(pending)}; report updated: {folder / 'report.md'}")
 
 
 # ----------------------------------------------------------------------------- bibtex
 def cmd_bib(a) -> None:
     man = load_json(Path(a.manifest), None)
-    http = Http(delay=1.0)
-    out = []
-    for it in man["items"]:
-        st, _, _, body = http.get("https://doi.org/" + it["doi"], {"Accept": "application/x-bibtex"})
-        if st == 200 and body.strip().startswith(b"@"):
-            out.append(body.decode("utf-8", "ignore").strip())
-        else:
-            print(f"  no BibTeX for {it['doi']} (HTTP {st})")
-    Path(a.output).write_text("\n\n".join(out) + "\n", encoding="utf-8")
-    print(f"wrote {len(out)} entries -> {a.output}")
+    n = write_bib(man["items"], Path(a.output))
+    print(f"wrote {n} entries -> {a.output}")
 
 
 # ----------------------------------------------------------------------------- config
@@ -724,7 +1107,10 @@ def cmd_config(a) -> None:
         print(f"config file: {CONFIG_FILE}")
         for k in CONFIG_KEYS:
             src = "env" if os.environ.get(k.upper()) else ("file" if cfg.get(k) else "")
-            print(f"  {k}: {'set (' + src + ')' if src else 'not set'}")
+            if k in PLAIN_KEYS and cfg.get(k):
+                print(f"  {k}: {cfg[k]}")
+            else:
+                print(f"  {k}: {'set (' + src + ')' if src else 'not set'}")
         return
     if a.key not in CONFIG_KEYS:
         sys.exit(f"unknown key {a.key}; choose one of {', '.join(CONFIG_KEYS)}")
@@ -733,6 +1119,15 @@ def cmd_config(a) -> None:
         save_json(CONFIG_FILE, cfg)
         print(f"{a.key} removed")
         return
+    if a.key in PLAIN_KEYS:
+        if not a.value:
+            sys.exit(f"usage: config set {a.key} <value>")
+        cfg[a.key] = a.value
+        save_json(CONFIG_FILE, cfg)
+        print(f"{a.key} = {a.value}")
+        return
+    if a.value:
+        sys.exit("secrets are not taken on the command line; run without a value and paste it at the hidden prompt")
     import getpass
     val = getpass.getpass(f"Paste {a.key} and press Enter (input is hidden): ").strip()
     if not val:
@@ -767,6 +1162,8 @@ def main() -> None:
     p.add_argument("doi", nargs="?")
     p.add_argument("--max", type=int, default=30)
     p.add_argument("--delay", type=float, default=5.0)
+    p.add_argument("--browser", choices=["auto", "off"], default="auto")
+    p.add_argument("--human-wait", type=float, default=180)
     p = sub.add_parser("organize", help="file PDFs downloaded in a browser")
     p.add_argument("--dest", help="target folder (also filters queue items)")
     p.add_argument("--downloads", help="browser download folder (default ~/Downloads)")
@@ -775,12 +1172,31 @@ def main() -> None:
     p = sub.add_parser("bib", help="BibTeX for a manifest")
     p.add_argument("manifest")
     p.add_argument("-o", "--output", default="references.bib")
-    p = sub.add_parser("config", help="store API keys locally (hidden input)")
+    p = sub.add_parser("config", help="settings and API keys (secrets use hidden input)")
     p.add_argument("action", choices=["show", "set", "unset"])
     p.add_argument("key", nargs="?", default="")
+    p.add_argument("value", nargs="?", default="", help="only for non-secret keys such as download_root")
+    p = sub.add_parser("get", help="ONE-SHOT: new <date>-<topic> folder, resolve, download (script + browser), report")
+    p.add_argument("inputs", nargs="+", help="DOIs, titles, reference strings, or .bib/.ris/.txt files")
+    p.add_argument("--topic", required=True, help="short English topic, used in the folder name")
+    p.add_argument("--root", help="parent folder (default: config download_root, else the current folder)")
+    p.add_argument("--date", help="YYYY-MM-DD for the folder name (default: today)")
+    p.add_argument("--max", type=int, default=30)
+    p.add_argument("--delay", type=float, default=5.0)
+    p.add_argument("--browser", choices=["auto", "off"], default="auto")
+    p.add_argument("--human-wait", type=float, default=180, help="seconds to wait for you on a login/verification page")
+    p.add_argument("--min-sim", type=float, default=0.6)
+    p.add_argument("--no-queue", action="store_true")
+    p.add_argument("--no-bib", action="store_true")
+    p = sub.add_parser("assist", help="open pending papers in YOUR browser and file the PDFs you download")
+    p.add_argument("folder", help="a job folder created by `get`")
+    p.add_argument("--downloads", help="extra folders to watch, separated by ';' (Downloads, Desktop, the job "
+                                       "folder and the browser's download folder are always watched)")
+    p.add_argument("--minutes", type=float, default=15)
     a = ap.parse_args()
     {"check": cmd_check, "resolve": cmd_resolve, "fetch": cmd_fetch, "queue": cmd_queue,
-     "organize": cmd_organize, "bib": cmd_bib, "config": cmd_config}[a.cmd](a)
+     "organize": cmd_organize, "bib": cmd_bib, "config": cmd_config, "get": cmd_get,
+     "assist": cmd_assist}[a.cmd](a)
 
 
 if __name__ == "__main__":

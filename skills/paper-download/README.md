@@ -1,38 +1,62 @@
 # paper-download
 
-A Claude skill that downloads the full text of papers through channels the user is
-entitled to: open-access copies, institutional IP access (campus network or full-tunnel
-VPN), official publisher text-mining APIs, and the user's own browser with institutional
-login. It renames and files the PDFs, logs every attempt, and keeps a queue of papers to
-fetch later from campus.
+A literature-download tool for AI assistants (Claude Code, OpenAI Codex / ChatGPT agents,
+Gemini CLI, Cursor, ...) and for humans. It fetches paper PDFs through channels the user is
+entitled to: open-access copies, institutional IP access on a campus network or VPN, official
+publisher APIs, and an automated browser window in which the user only handles logins and
+verification pages. Every job gets its own folder named `<date>-<english-topic>` with renamed
+PDFs, `report.md`, `references.bib` and a log. Papers that cannot be fetched now go into a queue.
 
-用你**有权使用**的渠道下载论文全文：开源副本、校园网或全局 VPN 下的机构 IP 权限、出版社官方 TDM API，以及你在自己浏览器里的机构登录。下载后统一命名、归档、记日志；暂时拿不到的论文进入队列，连上校园网时一次补齐。
+一个给 AI 助手（也给人）用的文献下载工具。每次下载都新建一个 `日期-英文主题` 文件夹。下载渠道依次是：开源副本、校园网或 VPN 下的机构权限、出版社官方 API、工具自动操作的浏览器窗口。最后生成报告和 BibTeX。
 
-**边界**：不使用影子图书馆，不绕过人机验证，不代输密码，批量下载会限速。
+**边界**：
+- 不用影子图书馆；
+- 不绕过人机验证（交给用户处理）；
+- 不经手密码和密钥；
+- 批量下载会限速。
 
 ## Layout
 
 ```
 paper-download/
-├── SKILL.md                    # 工作流与边界
-├── scripts/paperdl.py          # check / resolve / fetch / queue / organize / bib
-└── references/publishers.md    # 各出版社通道、机构登录、Elsevier/Wiley API 配置
+├── AGENTS.md                   # canonical instructions for any AI agent (read this first)
+├── SKILL.md                    # Claude Code skill entry (points to AGENTS.md)
+├── GEMINI.md                   # Gemini CLI entry (points to AGENTS.md)
+├── scripts/paperdl.py          # the tool: get / assist / check / queue / config / ...
+└── references/publishers.md    # per-publisher channels, test results, API sign-up steps
 ```
 
-## Quick start
+## Install
 
 ```bash
-python -I scripts/paperdl.py check                                   # 现在有没有机构权限
-python -I scripts/paperdl.py resolve refs.bib "Some paper title" 10.1038/xxxx -o D:/papers/manifest.json
-python -I scripts/paperdl.py fetch D:/papers/manifest.json --dest D:/papers
-python -I scripts/paperdl.py queue list                              # 还欠哪些
-python -I scripts/paperdl.py queue run                               # 回到校园网后补齐
-python -I scripts/paperdl.py organize --dest D:/papers               # 归档浏览器里手动下载的 PDF
-python -I scripts/paperdl.py bib D:/papers/manifest.json -o D:/papers/references.bib
+git clone https://github.com/zsh1109/Research-skills
+pip install playwright pymupdf          # optional but recommended: browser channel + PDF checks
+python -I Research-skills/skills/paper-download/scripts/paperdl.py config set download_root "D:/Papers"
 ```
 
-Requirements: Python 3.9+ (standard library only). Optional: PyMuPDF (`pip install pymupdf`)
-for page-count checks and matching browser-downloaded files.
+- Playwright drives your installed Chrome (set `config set browser_channel msedge` for Edge).
+  With no Chrome or Edge installed, run `python -m playwright install chromium`.
+- **Claude Code**: copy the folder to `~/.claude/skills/paper-download/`.
+- **Codex / GPT agents, Cursor**: keep an `AGENTS.md` in the folder where you run the agent,
+  pointing to this tool (or copy this one).
+- **Gemini CLI**: do the same with `GEMINI.md`.
 
-Use it in a **local** Claude Code session: only scripts on your own machine carry the campus
-IP. Install: copy this folder to `~/.claude/skills/paper-download/`.
+## Use
+
+```bash
+python -I scripts/paperdl.py get 10.1109/TPWRS.2016.2616385 "Some paper title" refs.bib --topic "grid resilience"
+python -I scripts/paperdl.py assist "D:/Papers/2026-12-14-grid-resilience"   # papers needing a click in your browser
+python -I scripts/paperdl.py check                                           # campus / VPN / off-campus, per publisher
+python -I scripts/paperdl.py queue run                                       # fetch the leftovers once on campus
+```
+
+**Tested on the TUM campus network (2026-12-14)**:
+
+| Publisher | Channel | Result |
+|---|---|---|
+| IEEE | script | ✅ |
+| Springer Nature | script | ✅ for subscribed journals; non-subscribed ones are reported as `not_subscribed` |
+| Wiley | automated browser | ✅ |
+| Elsevier | — | ❌ blocks scripts and automated browsers. Use `assist` (you click Download in your own browser) or an Elsevier API key |
+
+Only sessions running on your own machine carry the campus IP. Cloud agents only get open-access copies.

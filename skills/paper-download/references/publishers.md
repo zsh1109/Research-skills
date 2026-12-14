@@ -10,8 +10,8 @@
 | Springer、BMC | 10.1007、10.1186 | `link.springer.com/content/pdf/<doi>.pdf` 对脚本开放。测试的两本（Electrical Engineering、Energy Efficiency）在 TUM 网络下显示付费墙，按期刊而定 | 脚本；未订阅的标为 `not_subscribed` |
 | IEEE Xplore | 10.1109 | **可以**：`stampPDF/getPDF.jsp?tp=&arnumber=<n>` 在校园网下直接返回 PDF。arnumber 从 doi.org 跳转后的网址里取得 | 脚本（校外时进队列） |
 | MDPI、Frontiers、PLOS、Copernicus 等 OA 出版社 | 10.3390、10.3389、10.1371… | 可以：落地页里有 `citation_pdf_url` | 脚本 |
-| Elsevier（ScienceDirect、Cell Press） | 10.1016 | **不行**：在校园网下网站照样对脚本返回 403。**这是反爬拦截，不是没订阅** | Elsevier API key（在校园 IP 下使用）；没有 key 时走浏览器 |
-| Wiley（含 IET 期刊） | 10.1002、10.1111、10.1049 | **不行**：在校园网下照样是 Cloudflare 人机验证。Wiley 官方明确要求程序走 TDM API，不要爬网站 | Wiley TDM token（在校园 IP 下使用）；没有 token 时走浏览器 |
+| Elsevier（ScienceDirect、Cell Press） | 10.1016 | **不行**：在校园网下网站照样对脚本返回 403。**这是反爬拦截，不是没订阅**。自动化浏览器也会被反复弹 "Are you a robot"，点了也过不去 | Elsevier API key（在校园 IP 下使用，全自动）；或者用 `assist`，在用户平时的浏览器里点下载 |
+| Wiley（含 IET 期刊） | 10.1002、10.1111、10.1049 | 脚本：不行，Cloudflare 人机验证。**自动化浏览器窗口：可以**，实测在校园网下自动下载成功 | 浏览器自动下载（默认）；或者 Wiley TDM token |
 | ACS、Taylor & Francis、IOP、AIP、APS、Science | 10.1021、10.1080、10.1088、10.1063、10.1103、10.1126 | 未实测 | — | 脚本先试落地页；失败转浏览器 |
 | 中国知网（CNKI）、万方 | 没有 DOI 或是国内 DOI | 不适用 | 东南大学校园网内可下 | 浏览器（CNKI 对批量下载限制极严，一次只下少量） |
 
@@ -76,7 +76,17 @@ python -I scripts/paperdl.py config show      # 只显示是否已设置
 ```
 也可以用同名的大写环境变量：`ELSEVIER_API_KEY`、`ELSEVIER_INSTTOKEN`、`WILEY_TDM_TOKEN`、`OPENALEX_MAILTO`。
 
-## 5. 浏览器下载后的文件识别
+## 5. 浏览器通道实测（2026-12-14，TUM 校园网）
+
+| 浏览器 | Wiley | Elsevier | 说明 |
+|---|---|---|---|
+| 工具自动控制的 Chrome（Playwright，专用配置目录） | ✅ 自动下载 | ❌ 反复弹 "Are you a robot"，用户点了也过不去 | 这是 `get` 的默认浏览器通道。窗口里的登录状态会保留在 `~/.paper-download/browser-profile` |
+| 用户平时的浏览器（`assist` 打开） | ✅ | ✅（正常使用的浏览器不会被当作机器人） | 用户点下载，工具在"下载"文件夹里自动认领、归档 |
+| Claude 桌面应用的内置浏览器 | 页面能看、能识别机构权限，但**不能保存下载** | 会弹验证码 | 不适合作为下载通道 |
+
+**原则**：自动化浏览器被拦截时，换成用户本人的浏览器，或者出版社的官方 API。不要用伪装、隐身插件等反检测手段。
+
+## 6. 浏览器下载后的文件识别
 
 `organize` 按以下顺序认领"下载"文件夹里新出现的 PDF：
 1. 文件名里包含 DOI 后缀，例如 Nature 的 `s41560-019-0356-8.pdf`；

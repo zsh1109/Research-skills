@@ -16,9 +16,11 @@ python -I <本 skill 目录>/scripts/paperdl.py get <DOI/标题/文件...> --top
 
 ## 在 Claude 里使用的补充
 - **找 Python**：系统 PATH 上没有 `python` 时，先用 Read 读 `~/.paper-download/config.json`，找到 `download_root`。那个文件夹里的 AGENTS.md 记着本机装好 Playwright 和 PyMuPDF 的解释器路径。用 PowerShell 传中文路径时，先设 `[Console]::OutputEncoding = [Text.Encoding]::UTF8` 和 `$env:PYTHONIOENCODING = "utf-8"`。
-- **清单文件**：.xlsx/.csv 直接作为 `get` 的输入，不要自己解析，基础环境里常常没有 openpyxl。路径报 `input file not found` 时，用 Glob 按文件名搜索（例如 `**/*下载清单*.xlsx`），找到后在汇报里说明实际用的是哪个文件。
+- **清单文件**：.xlsx/.csv 直接作为 `get` 的输入，不要自己解析，基础环境里常常没有 openpyxl。xlsx 默认只读第一个工作表，工具会列出没读的表；先看一眼各表内容，别的表也要下时才加 `--sheet`。路径报 `input file not found` 时，用 Glob 按文件名搜索（例如 `**/*下载清单*.xlsx`），找到后在汇报里说明实际用的是哪个文件。
+- **校外不用 VPN**：用户在校外时，不要先劝用户连 VPN。直接运行 `get`，并提前告诉用户：每个出版社会在工具窗口里请你登录一次，之后这个出版社的论文都在同一个窗口里自动下载。Elsevier 转到 `assist` 时，也只需在第一篇登录一次。
+- **任务文件夹被移走后**：用户常把下好的文件夹挪进项目文件夹。再处理这个文件夹前，先用 Glob 找到新位置，再对它运行 `report`。
 - **运行时间**：有浏览器步骤时，命令可能要跑好几分钟。放到后台运行（run_in_background），并在启动的同一条回复里提醒用户：会弹出一个单独的 Chrome 窗口，出现验证页或登录页时请在那个窗口里处理。
-- **后台进度**：输出逐行实时写入。用户问进度或说"继续"时，读输出文件的最新几行；看到 `please handle it in the browser window titled '…'` 就把窗口标题告诉用户。工具会自己把窗口提到最前面。用户仍说看不到时，用 `Get-Process chrome | Where-Object MainWindowTitle` 找到这个窗口，告诉用户它在哪块屏幕上。
+- **后台进度**：输出逐行实时写入。用户问进度或说"继续"时，读输出文件的最新几行；看到 `please handle it in the browser window titled '…'` 或 `please sign in ONCE` 就把窗口标题告诉用户。工具会自己把窗口提到最前面。用户仍说看不到时，用 `Get-Process chrome | Where-Object MainWindowTitle` 找到这个窗口，告诉用户它在哪块屏幕上。
 - **窗口里出现登录或验证页时**：让用户自己处理。不要用浏览器工具或 computer-use 去点验证码。
 - **`needs_manual`（主要是 Elsevier）**：用 `assist` 在用户平时的浏览器里打开页面，让用户点下载。启动前把 AGENTS.md 里关于 ScienceDirect 安全验证页的提示转告用户：每篇停在新标签页上等下载开始，验证页要切到前台才会通过。也可以建议用户申请 Elsevier API key，在用户自己的终端里用 `config set` 录入（可以用 run_in_terminal 帮用户启动这个命令）。不要通过对话收取密钥。
 - **用户说"我点了，你看看"**：先查任务文件夹和 `assist` 的输出，说清楚还差哪几篇。原因不明时，可以在用户同意后用 computer-use 申请 Google Chrome 的只读权限（read 级），截图看那几个标签页，确认后释放（app_release）。

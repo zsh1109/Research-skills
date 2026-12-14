@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Springer Nature（Nature 系列、NC、Scientific Reports） | 10.1038 | `nature.com/articles/<后缀>.pdf` 对脚本开放。**能不能下取决于学校订没订这本刊**：TUM 能下 Nature 正刊，但 Nature Energy 显示付费墙 | 脚本；未订阅的标为 `not_subscribed` |
 | Springer、BMC | 10.1007、10.1186 | `link.springer.com/content/pdf/<doi>.pdf` 对脚本开放。测试的两本（Electrical Engineering、Energy Efficiency）在 TUM 网络下显示付费墙，按期刊而定 | 脚本；未订阅的标为 `not_subscribed` |
-| IEEE Xplore | 10.1109 | **时好时坏**：`stampPDF/getPDF.jsp?tp=&arnumber=<n>` 在校园网下有时直接返回 PDF，有时对脚本返回**空的 HTTP 202**（反爬，不是没订阅）。2026-12-14 那批 4 篇都是靠浏览器窗口下载的。arnumber 改用 doi.org 的 handle 接口（`doi.org/api/handles/<doi>`）取得，不访问 IEEE | 先试脚本，拿不到就由浏览器窗口自动下载（已实测成功）；校外时进队列 |
+| IEEE Xplore | 10.1109 | **基本不行**：`stampPDF/getPDF.jsp?tp=&arnumber=<n>` 对订阅论文的脚本请求返回**空的 HTTP 202**，校内（TUM）、校外（家庭宽带）都一样，看不出有没有权限。原来 `check` 用的探针论文 7725528 是免费论文，在家里也能下，所以曾误报"campus"，已换成订阅论文 9294070。arnumber 改用 doi.org 的 handle 接口（`doi.org/api/handles/<doi>`）取得，不访问 IEEE | 浏览器窗口自动下载（校内校外都实测成功；校外在窗口里点 "Institutional Sign In" 登录一次） |
 | MDPI、Frontiers、PLOS、Copernicus 等 OA 出版社 | 10.3390、10.3389、10.1371… | 可以：落地页里有 `citation_pdf_url` | 脚本 |
 | Elsevier（ScienceDirect、Cell Press） | 10.1016 | **不行**：在校园网下网站照样对脚本返回 403。**这是反爬拦截，不是没订阅**。自动化浏览器也会被反复弹 "Are you a robot"，点了也过不去 | Elsevier API key（在校园 IP 下使用，全自动）；或者用 `assist`，在用户平时的浏览器里点下载 |
 | Wiley（含 IET 期刊） | 10.1002、10.1111、10.1049 | 脚本：不行，Cloudflare 人机验证。**自动化浏览器窗口：可以**，实测在校园网下自动下载成功（IET GTD 2026、IET RPG 2020 都成功）。窗口里偶尔也会出现验证页，要用户在窗口里处理。**TUM 没订 IET Renewable Power Generation 2007 年的过刊**：pdfdirect 在自动化窗口和用户浏览器里都拿不到 PDF，用户浏览器显示 "Error" | 浏览器自动下载（默认）；或者 Wiley TDM token。过刊拿不到时换东南大学网络，或者 `skip` |
@@ -93,6 +93,15 @@ python -I scripts/paperdl.py config show      # 只显示是否已设置
 - 原因：Cloudflare 的验证在后台标签页里不运行或很慢。
 - 做法：每篇点完 "View PDF" 后停在新标签页，等下载开始再去下一篇；已经卡住的，切到那个标签页等它通过，还不行就点 "try accessing the content again"。
 - 副作用：已经下好的论文，验证页晚一步通过后又会下一份重复的 PDF。`assist` 会把它移到任务文件夹的 `_duplicates/`。
+
+### 校外不连 VPN：每个出版社登录一次（2026-12-14，家庭宽带）
+
+8 篇论文（IEEE 3、Wiley 1、Elsevier 3、MDPI 1），不连 VPN：
+- 工具窗口：用户在 Wiley 页面用 TUM 账号登录后，Wiley 论文直接下载；IEEE 期刊论文在同一窗口里也下好了；
+- IEEE 会议论文（EEM 2023）第一次失败，原因是那时 IEEE 还没登录；登录后用 `queue run` 在工具窗口里重试，成功了。这次改动后，工具会在登录后自动重试；
+- Elsevier 在用户自己的 Chrome 里：先 "Access through your institution" 登录，再点 "View PDF"，3 篇都成功。
+
+由此定下的流程：按出版社分组，第一篇拿不到时请用户登录**一次**，在后台标签页重试直到能下，然后在同一个窗口里下完这个出版社的其余论文。登录之前失败的论文再试一次。旧版本每 15 秒刷新一次用户正在登录的页面，会打断登录，现在不会了。
 
 ### 工具自己的浏览器窗口被挡住
 

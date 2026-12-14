@@ -57,9 +57,18 @@ python -I scripts/paperdl.py report "D:/Papers/2026-12-14-td-resilience"     # r
 
 | Publisher | Channel | Result |
 |---|---|---|
-| IEEE | script, else automated browser | ✅ (the PDF endpoint sometimes answers scripts with an empty HTTP 202; the browser window then downloads it) |
+| IEEE | automated browser | ✅ (the PDF endpoint answers scripts with an empty HTTP 202, on and off campus; the browser window downloads it) |
 | Springer Nature | script | ✅ for subscribed journals; non-subscribed ones are reported as `not_subscribed` |
 | Wiley | automated browser | ✅ |
 | Elsevier | — | ❌ blocks scripts and automated browsers. Use `assist` (you click Download in your own browser) or an Elsevier API key |
+
+**Off campus without a VPN (tested 2026-12-14)**: the browser window asks you to sign in once per publisher
+("Institutional Sign In" / "Access through your institution"); the rest of that publisher's papers then
+download in the same signed-in window, and papers that failed before the sign-in are retried. `assist`
+does the same in your own browser: it opens the first paper of each publisher for the sign-in, and the
+others once that PDF arrives.
+
+Excel lists: only the first sheet is read by default (`--sheet NAME` or `--sheet all` for others).
+Moved a job folder? Run `report "<new place>"` to update its paths and the queue.
 
 Only sessions running on your own machine carry the campus IP. Cloud agents only get open-access copies.

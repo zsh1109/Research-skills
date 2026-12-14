@@ -81,7 +81,7 @@ python -I scripts/paperdl.py config show      # 只显示是否已设置
 | 浏览器 | Wiley | Elsevier | 说明 |
 |---|---|---|---|
 | 工具自动控制的 Chrome（Playwright，专用配置目录） | ✅ 自动下载 | ❌ 反复弹 "Are you a robot"，用户点了也过不去 | 这是 `get` 的默认浏览器通道。窗口里的登录状态会保留在 `~/.paper-download/browser-profile` |
-| 用户平时的浏览器（`assist` 打开） | ✅ | ✅（正常使用的浏览器不会被当作机器人） | 用户点下载，工具在"下载"文件夹里自动认领、归档 |
+| 用户平时的浏览器（`assist` 打开） | ✅ 打开 PDF 地址即下载，0 次点击 | ✅ **每篇点一次 "View PDF"**（浏览器设为"直接下载 PDF"时）。不带页面授权参数的 PDF 直链会被拒绝（"There was a problem providing the content"） | 工具在任务文件夹、"下载"、桌面等位置自动认领、归档 |
 | Claude 桌面应用的内置浏览器 | 页面能看、能识别机构权限，但**不能保存下载** | 会弹验证码 | 不适合作为下载通道 |
 
 **原则**：自动化浏览器被拦截时，换成用户本人的浏览器，或者出版社的官方 API。不要用伪装、隐身插件等反检测手段。

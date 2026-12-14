@@ -74,6 +74,8 @@ Elsevier 会对**被程序控制的浏览器**反复弹验证，点了也过不�
   python -I scripts/paperdl.py assist "<文件夹>"
   ```
   - 它在**用户平时用的浏览器**里逐个打开论文：能直达 PDF 的（Wiley、IEEE、Springer）直接打开 PDF 地址；Elsevier 打开文章页，用户点一次 "View PDF"。
+  - **Elsevier 每篇必须点一次**：它的 PDF 链接必须带着文章页里临时生成的授权参数。直接打开不带参数的 PDF 链接会报错 "There was a problem providing the content"（已实测）。要做到 0 次点击，只能用 Elsevier API key。
+  - 默认用系统默认浏览器打开。用户想固定用某个浏览器时，运行 `config set assist_browser chrome`（或 `edge`、`firefox`）。设置"直接下载 PDF"的必须是同一个浏览器。
   - 工具同时盯着任务文件夹、"下载"、桌面和浏览器设置里的默认下载目录。用户存到哪里都行，PDF 一出现就自动改名、归档，并更新报告。默认等 15 分钟。
   - **要做到每篇只点一次**，用户的浏览器需要设置成"直接下载 PDF"，而不是在浏览器里打开 PDF。`assist` 会检查这一点，没设置时会输出 `TIP:` 提示。把这条提示转告用户，请用户自己改一次设置：
     - Chrome：在 `chrome://settings/content/pdfDocuments` 选 "Download PDFs"；
@@ -86,6 +88,17 @@ Elsevier 会对**被程序控制的浏览器**反复弹验证，点了也过不�
 - `queue list`：查看还欠哪些论文。
 - `queue run`：在校园网或 VPN 下补齐，每篇放回它原来的文件夹。
 - 用户说"处理文献队列""我连上校园网了"时：先运行 `check`，再运行 `queue run`。
+
+## 适用于哪些学校
+
+工具本身**不绑定任何学校**。权限来自用户当时所在的网络：只要是订阅了数据库的校园网，或者学校的全局 VPN，出版社就会按 IP 认出机构，工具就能用。和学校有关的只有以下几点：
+- **订阅范围各校不同**：工具按每篇论文的实际结果报告，没订的标为 `not_subscribed`，不会误判成"被拦截"。
+- **`check` 的网络提示**：只认得 LRZ（TUM）和 CERNET（中国教育网，包括国内各高校）。其他网络显示 "unknown network"，但按出版社的权限探测照常有效。
+- **校外访问方式**：
+  - 全局 VPN 客户端（如 EasyConnect、aTrust、Cisco 等）会改变电脑的出口 IP，脚本和浏览器通道都能用；
+  - **WebVPN**（网页版、改写网址）只在浏览器里有效：脚本通道用不了，`assist` 打开的原始网址也不经过 WebVPN。这种情况要么回校园网，要么在浏览器里通过 WebVPN 手动下载后用 `organize` 归档。
+- **机构登录**：在出版社页面选 "Access through your institution"。国内高校一般走 CARSI，选自己学校；国外高校一般走 Shibboleth 或 eduGAIN。
+- **中文数据库**：中国知网（CNKI）、万方不在自动通道里，只能手动下载，再用 `organize` 归档。CNKI 对批量下载限制很严。
 
 ## 状态说明
 

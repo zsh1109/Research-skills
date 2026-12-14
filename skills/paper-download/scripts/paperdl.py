@@ -67,7 +67,7 @@ PROBE_NATURE_DOI = "10.1038/s41560-019-0356-8"   # Nature Energy research articl
 PROBE_IEEE_ARNUMBER = "7725528"                  # IEEE Trans. Power Syst. 2017 article
 PROBE_WILEY_DOI = "10.1002/2050-7038.12124"      # Int. Trans. Electr. Energy Syst. 2019 article
 SECRET_KEYS = ("elsevier_api_key", "elsevier_insttoken", "wiley_tdm_token")
-PLAIN_KEYS = ("download_root", "browser_channel", "watch_dirs", "openalex_mailto")
+PLAIN_KEYS = ("download_root", "browser_channel", "assist_browser", "watch_dirs", "openalex_mailto")
 CONFIG_KEYS = SECRET_KEYS + PLAIN_KEYS
 
 
@@ -1046,7 +1046,46 @@ def assist_url(it: dict, http: Http) -> str:
         return f"https://www.nature.com/articles/{suffix}.pdf"
     if prefix in ("10.1007", "10.1186"):
         return f"https://link.springer.com/content/pdf/{doi}.pdf"
-    return f"https://doi.org/{doi}"  # Elsevier and others: the article page, click 'View PDF' once
+    # Elsevier: a PDF link without the per-session token from the article page is refused
+    # ("There was a problem providing the content", tested 2026-12-14), so open the article
+    # page and let the user click 'View PDF' once.
+    return f"https://doi.org/{doi}"
+
+
+def open_in_browser(url: str) -> str:
+    """Open a URL in the browser named by config assist_browser (chrome/edge/firefox), else the default one."""
+    import subprocess
+    import webbrowser
+    want = (config().get("assist_browser") or "").lower()
+    pf, pf86 = os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = os.environ.get("LOCALAPPDATA", "")
+    paths = {
+        "chrome": [rf"{pf}\Google\Chrome\Application\chrome.exe", rf"{pf86}\Google\Chrome\Application\chrome.exe",
+                   rf"{local}\Google\Chrome\Application\chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                   "/usr/bin/google-chrome"],
+        "edge": [rf"{pf86}\Microsoft\Edge\Application\msedge.exe", rf"{pf}\Microsoft\Edge\Application\msedge.exe"],
+        "firefox": [rf"{pf}\Mozilla Firefox\firefox.exe", rf"{pf86}\Mozilla Firefox\firefox.exe",
+                    "/Applications/Firefox.app/Contents/MacOS/firefox", "/usr/bin/firefox"],
+    }
+    for exe in paths.get(want, []):
+        if Path(exe).exists():
+            subprocess.Popen([exe, url])
+            return want
+    webbrowser.open(url)
+    return "default browser"
+
+
+def elsevier_pii(http: Http, doi: str) -> str | None:
+    """doi.org sends Elsevier DOIs to linkinghub.elsevier.com/retrieve/pii/<PII> (reachable by scripts)."""
+    try:
+        st, final, ctype, body = http.get("https://doi.org/" + doi, {"Accept": "text/html"}, limit=100_000)
+    except Blocked:
+        return None
+    m = re.search(r"/pii/([A-Z0-9]{10,})", final, re.I) or re.search(rb"/pii/([A-Z0-9]{10,})", body or b"", re.I)
+    if not m:
+        return None
+    g = m.group(1)
+    return (g.decode() if isinstance(g, bytes) else g).upper()
 
 
 def cmd_assist(a) -> None:
@@ -1062,14 +1101,19 @@ def cmd_assist(a) -> None:
         print("nothing waiting for a manual download")
         return
     dirs = watch_dirs(folder, a.downloads)
+    chosen = (config().get("assist_browser") or "").lower()
     for tip in one_click_tips():
-        print("TIP:", tip)
+        if not chosen or tip.lower().startswith(chosen):
+            print("TIP:", tip)
+    if not chosen:
+        print("TIP: pages open in your default browser; to use a specific one run "
+              "`config set assist_browser chrome` (or edge / firefox).")
     http = Http(delay=1.0)
     start = time.time() - 5
     for it in pending:
         url = assist_url(it, http)
-        webbrowser.open(url)
-        print(f"  opened {url}")
+        used = open_in_browser(url)
+        print(f"  opened in {used}: {url}")
         time.sleep(1.5)
     print(f"opened {len(pending)} tab(s) in your browser. In each tab click 'View PDF' / 'Download PDF' once "
           f"(PDF links usually download by themselves). I file each PDF wherever you save it "

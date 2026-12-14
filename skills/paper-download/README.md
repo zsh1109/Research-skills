@@ -48,13 +48,16 @@ python -I scripts/paperdl.py get 10.1109/TPWRS.2016.2616385 "Some paper title" r
 python -I scripts/paperdl.py assist "D:/Papers/2026-12-14-grid-resilience"   # papers needing a click in your browser
 python -I scripts/paperdl.py check                                           # campus / VPN / off-campus, per publisher
 python -I scripts/paperdl.py queue run                                       # fetch the leftovers once on campus
+python -I scripts/paperdl.py get "download-list.xlsx" --topic "td resilience"  # an Excel/CSV list: DOI or title column
+python -I scripts/paperdl.py skip "D:/Papers/2026-12-14-td-resilience" 10.1049/iet-rpg:20070011 --reason "not subscribed"
+python -I scripts/paperdl.py report "D:/Papers/2026-12-14-td-resilience"     # re-sync manifest, queue and report
 ```
 
 **Tested on the TUM campus network (2026-12-14)**:
 
 | Publisher | Channel | Result |
 |---|---|---|
-| IEEE | script | ✅ |
+| IEEE | script, else automated browser | ✅ (the PDF endpoint sometimes answers scripts with an empty HTTP 202; the browser window then downloads it) |
 | Springer Nature | script | ✅ for subscribed journals; non-subscribed ones are reported as `not_subscribed` |
 | Wiley | automated browser | ✅ |
 | Elsevier | — | ❌ blocks scripts and automated browsers. Use `assist` (you click Download in your own browser) or an Elsevier API key |

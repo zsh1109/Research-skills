@@ -32,6 +32,7 @@
 - Python 3.9+。基础功能只用标准库。
 - 浏览器自动下载需要 Playwright：运行 `pip install playwright pymupdf`。它会使用电脑上已装的 Chrome；没有 Chrome 时运行 `python -m playwright install chromium`。
 - 运行时加 `-I`：`python -I <本目录>/scripts/paperdl.py ...`，避免从当前目录加载同名模块。
+- **找解释器**：系统 PATH 上常常没有 `python`，基础环境里也未必装了 Playwright。先直接读 `~/.paper-download/config.json`（不需要 Python），找到 `download_root`。那个文件夹里的 AGENTS.md 一般记着本机装好依赖的解释器路径。
 - 状态目录 `~/.paper-download/`：
   - `config.json`：设置；
   - `queue.json`：待下载队列；
@@ -45,6 +46,10 @@
 
 ### 1. 准备
 - 从用户的请求中提取要下载的论文：DOI、标题、参考文献条目，或者 .bib/.ris/.txt 文件。
+- **Excel/CSV 清单（.xlsx/.csv/.tsv）直接交给 `get`**，不用自己解析：每行取任意单元格里的 DOI，没有 DOI 时取"题名/title"列；状态列写着"已下载/downloaded"的行会跳过。工具会打印"list …: N paper(s)"，核对篇数和用户的清单一致。
+- **用户给的文件路径不存在时**（2026-12-14 实测：用户记错了文件夹），工具会报 `input file not found`，不会把路径当标题去检索。这时按文件名在用户目录（包括 OneDrive）里搜索：
+  - 只找到一个同名文件，且内容和用户描述的主题对得上，就用它，并在汇报时说明实际用的是哪个路径；
+  - 找到多个或对不上时，先问用户。
 - 拟一个 **2–5 个英文单词的主题**，概括这批论文，例如 `ev smart charging`、`grid resilience hurricanes`。它会成为文件夹名的一部分。
 - 用户说了下载位置就用 `--root`；没说就用配置里的 `download_root`。
 
@@ -53,11 +58,14 @@
 python -I scripts/paperdl.py get <输入...> --topic "<英文主题>"
 ```
 - 这条命令会建立 `<download_root>/<今天日期>-<主题>/`，然后：解析 DOI → 开源 → 脚本直连 → 官方 API → 浏览器窗口自动下载 → 生成报告。
-- 中途可能弹出一个 Chrome 窗口，那是工具自己控制的。窗口里出现**登录页或验证页**时：
-  - 告诉用户"请在弹出的浏览器窗口里完成登录或验证"；
-  - 工具默认等 180 秒，可以用 `--human-wait` 调整；
+- **运行前先告诉用户**：中途会弹出一个**单独的** Chrome 窗口，它是工具自己的窗口，和用户平时用的 Chrome 分开；出现验证页或登录页时需要用户在那个窗口里处理。
+- 窗口里出现**登录页或验证页**时：
+  - 工具会把窗口提到最前面、让任务栏图标闪烁并响一声，每分钟提醒一次。输出里会有 `please handle it in the browser window titled '…'`；
+  - 看到这行就马上告诉用户，并说出窗口标题；
+  - 工具默认等 180 秒，可以用 `--human-wait` 调整。超时的论文会转成 `needs_manual`，之后用 `assist` 补；
   - 你自己不要去点验证。
 - 有浏览器步骤时命令可能运行好几分钟。给足超时时间（例如 10 分钟），或者放到后台运行。不要因为它在等用户就把它杀掉。
+- 输出是逐行实时写出的。放到后台运行时，用户问进度，就读输出文件里的最新几行。
 
 ### 3. 读报告，向用户汇报
 读 `<文件夹>/report.md`，用一两句话告诉用户：
@@ -76,7 +84,14 @@ Elsevier 会对**被程序控制的浏览器**反复弹验证，点了也过不�
   - 它在**用户平时用的浏览器**里逐个打开论文：能直达 PDF 的（Wiley、IEEE、Springer）直接打开 PDF 地址；Elsevier 打开文章页，用户点一次 "View PDF"。
   - **Elsevier 每篇必须点一次**：它的 PDF 链接必须带着文章页里临时生成的授权参数。直接打开不带参数的 PDF 链接会报错 "There was a problem providing the content"（已实测）。要做到 0 次点击，只能用 Elsevier API key。
   - 默认用系统默认浏览器打开。用户想固定用某个浏览器时，运行 `config set assist_browser chrome`（或 `edge`、`firefox`）。设置"直接下载 PDF"的必须是同一个浏览器。
-  - 工具同时盯着任务文件夹、"下载"、桌面和浏览器设置里的默认下载目录。用户存到哪里都行，PDF 一出现就自动改名、归档，并更新报告。默认等 15 分钟。
+  - 工具同时盯着任务文件夹、"下载"、桌面和浏览器设置里的默认下载目录。用户存到哪里都行，PDF 一出现就自动改名、归档。默认等 15 分钟。
+  - **每归档一篇，就立刻更新 manifest、队列和报告**。中途停掉 `assist` 不会留下过期的状态。
+  - **ScienceDirect 的安全验证页**（2026-12-14 实测，5 篇里有 3 篇卡在这一步）：点 "View PDF" 后，新标签页可能先显示 "Security verification" 或 "Request Verification: In Progress"。这个验证**只有标签页在前台时才会跑完**。运行 `assist` 前先告诉用户：
+    - 每篇点完 "View PDF" 后，停在新标签页上，等下载开始再去下一篇；
+    - 如果有标签页停在验证页，切过去等它通过；一直卡住就点页面上的 "try accessing the content again"。
+  - 每 3 分钟输出一次 `still waiting for …`，列出还没收到的论文，看到就转告用户。
+  - 同一篇论文重复下载的 PDF（例如验证页晚一步通过，又下了一份）会被移到任务文件夹的 `_duplicates/`，不会留在"下载"里。报告里会提一句，用户可以删掉。
+  - 用户说"我点了，你看看"时：先看任务文件夹和输出，说清楚还差哪几篇；再问用户那几个标签页显示什么。如果有只读截图的工具（例如 computer-use 的 read 级权限），征得用户同意后可以截一张用户浏览器的图来判断。
   - **要做到每篇只点一次**，用户的浏览器需要设置成"直接下载 PDF"，而不是在浏览器里打开 PDF。`assist` 会检查这一点，没设置时会输出 `TIP:` 提示。把这条提示转告用户，请用户自己改一次设置：
     - Chrome：在 `chrome://settings/content/pdfDocuments` 选 "Download PDFs"；
     - Edge：在 `edge://settings/content/pdfDocuments` 打开 "Always download PDF files"。
@@ -84,10 +99,14 @@ Elsevier 会对**被程序控制的浏览器**反复弹验证，点了也过不�
   - 不要替用户去改浏览器设置。
 - **以后全自动**：用户申请 Elsevier API key（dev.elsevier.com，免费），然后在**用户自己的终端**里运行 `paperdl.py config set elsevier_api_key`，把 key 粘贴进去。配好后，在校园网或 VPN 下 Elsevier 也能全自动下载。
 
-### 5. 队列
+### 5. 队列、放弃、重新整理
 - `queue list`：查看还欠哪些论文。
-- `queue run`：在校园网或 VPN 下补齐，每篇放回它原来的文件夹。
+- `queue run`：在校园网或 VPN 下补齐，每篇放回它原来的文件夹。已经下好的条目会先被剔除。
+- `queue prune`：只剔除已经下好的条目，不下载。
 - 用户说"处理文献队列""我连上校园网了"时：先运行 `check`，再运行 `queue run`。
+- **用户不要某篇了**（例如两所学校都没订）：运行 `skip "<文件夹>" <DOI> --reason "未订阅"`。论文会在报告里标为 `skipped`，并移出队列。用户只说"不用管它"时，至少把它移出队列（`queue remove <DOI>`）。
+- **任务文件夹的状态看起来不对时**（例如之前的命令被中途停掉）：运行 `report "<文件夹>"`。它按下载日志修正 manifest、清理队列、重写报告。汇报前以它的结果为准。
+- 汇报前可以抽查 PDF：用 PyMuPDF 打开，看页数，并确认前两页里有论文标题。2026-12-14 那批 14 篇全部对得上。
 
 ## 适用于哪些学校
 
@@ -108,15 +127,18 @@ Elsevier 会对**被程序控制的浏览器**反复弹验证，点了也过不�
 | `needs_manual` | 自动方式都失败了，或者出版社拦截自动化浏览器（Elsevier） | `assist`，或者配置 API key |
 | `not_subscribed` | 出版社页面显示付费墙：本网络所属学校没订这本刊 | 换另一所学校的网络或 VPN、馆际互借 |
 | `failed` | 出错了 | 看 note 字段 |
+| `skipped` | 用户决定不要（`skip` 命令） | — |
 
 ## 命令速查
 
 | 命令 | 作用 |
 |---|---|
-| `get <输入...> --topic "<主题>" [--root DIR]` | 一条命令完成全部下载（最常用） |
+| `get <输入...> --topic "<主题>" [--root DIR]` | 一条命令完成全部下载（最常用）。输入可以是 DOI、标题、.bib/.ris/.txt，或 .xlsx/.csv 清单 |
 | `assist "<文件夹>"` | 在用户自己的浏览器里打开待下论文，自动归档用户下载的 PDF |
+| `report "<文件夹>"` | 按下载日志修正 manifest、清理队列、重写报告 |
+| `skip "<文件夹>" <DOI...> --reason "<原因>"` | 用户不要的论文：标为 skipped，移出队列 |
 | `check` | 检测当前网络和各出版社的权限 |
-| `queue list` / `queue run` | 查看、补齐待下载队列 |
+| `queue list` / `queue run` / `queue prune` | 查看、补齐待下载队列；剔除已下好的条目 |
 | `config show` / `config set <key> [value]` | 设置：`download_root`、`browser_channel`（chrome 或 msedge），以及密钥（隐藏输入） |
 | `resolve`、`fetch`、`organize`、`bib` | 分步命令：解析、只用脚本下载、归档手动下载的文件、导出 BibTeX |
 

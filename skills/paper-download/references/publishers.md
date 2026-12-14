@@ -1,17 +1,17 @@
 # 出版社通道说明
 
-> 2026-12-14 在校外网络实测（脚本标明了身份，没有伪装成浏览器）。出版社的行为会变：遇到和本表不同的情况，以实际为准，并更新本表。
+> 2026-12-14 实测，分两次：先在校外网络，再在 TUM 校园网（LRZ）。脚本如实标明了身份，没有伪装成浏览器。出版社的行为会变：遇到和本表不同的情况，以实际为准，并更新本表。
 
 ## 1. 按 DOI 前缀选通道
 
-| 出版社 | DOI 前缀 | 脚本直连 | 有校园 IP 时 | 推荐通道 |
-|---|---|---|---|---|
-| Springer Nature（Nature 系列、NC、Scientific Reports） | 10.1038 | **可以**：`nature.com/articles/<后缀>.pdf` 实测能返回 PDF | 订阅文章也能直接下 | 脚本 |
-| Springer、BMC | 10.1007、10.1186 | 可以：`link.springer.com/content/pdf/<doi>.pdf` | 同上 | 脚本 |
-| MDPI、Frontiers、PLOS、Copernicus 等 OA 出版社 | 10.3390、10.3389、10.1371… | 可以：落地页里有 `citation_pdf_url` | — | 脚本 |
-| Elsevier（ScienceDirect、Cell Press） | 10.1016 | **不行**：网站对脚本返回 403 | 网站仍拦脚本 | 有 API key 时走 Elsevier API（需要校园 IP）；否则走浏览器 |
-| Wiley（含 IET 期刊） | 10.1002、10.1111、10.1049 | **不行**：Cloudflare 人机验证 | 网站仍拦脚本 | 有 TDM token 时走 Wiley TDM API（需要校园 IP）；否则走浏览器 |
-| IEEE Xplore | 10.1109 | **不行**：页面靠 JS 渲染 | 浏览器里直接可下 | 浏览器 |
+| 出版社 | DOI 前缀 | 脚本在校园网下（TUM 实测） | 推荐通道 |
+|---|---|---|---|
+| Springer Nature（Nature 系列、NC、Scientific Reports） | 10.1038 | `nature.com/articles/<后缀>.pdf` 对脚本开放。**能不能下取决于学校订没订这本刊**：TUM 能下 Nature 正刊，但 Nature Energy 显示付费墙 | 脚本；未订阅的标为 `not_subscribed` |
+| Springer、BMC | 10.1007、10.1186 | `link.springer.com/content/pdf/<doi>.pdf` 对脚本开放。测试的两本（Electrical Engineering、Energy Efficiency）在 TUM 网络下显示付费墙，按期刊而定 | 脚本；未订阅的标为 `not_subscribed` |
+| IEEE Xplore | 10.1109 | **可以**：`stampPDF/getPDF.jsp?tp=&arnumber=<n>` 在校园网下直接返回 PDF。arnumber 从 doi.org 跳转后的网址里取得 | 脚本（校外时进队列） |
+| MDPI、Frontiers、PLOS、Copernicus 等 OA 出版社 | 10.3390、10.3389、10.1371… | 可以：落地页里有 `citation_pdf_url` | 脚本 |
+| Elsevier（ScienceDirect、Cell Press） | 10.1016 | **不行**：在校园网下网站照样对脚本返回 403。**这是反爬拦截，不是没订阅** | Elsevier API key（在校园 IP 下使用）；没有 key 时走浏览器 |
+| Wiley（含 IET 期刊） | 10.1002、10.1111、10.1049 | **不行**：在校园网下照样是 Cloudflare 人机验证。Wiley 官方明确要求程序走 TDM API，不要爬网站 | Wiley TDM token（在校园 IP 下使用）；没有 token 时走浏览器 |
 | ACS、Taylor & Francis、IOP、AIP、APS、Science | 10.1021、10.1080、10.1088、10.1063、10.1103、10.1126 | 未实测 | — | 脚本先试落地页；失败转浏览器 |
 | 中国知网（CNKI）、万方 | 没有 DOI 或是国内 DOI | 不适用 | 东南大学校园网内可下 | 浏览器（CNKI 对批量下载限制极严，一次只下少量） |
 
@@ -45,17 +45,27 @@ IP 所属网络的提示：
 
 两家的 API 都要求**请求来自订阅机构的 IP**，也就是校园网或全局 VPN。key 或 token 本身不提供权限，只是标识身份。申请需要用户本人注册账户、同意对方条款，Claude 不代办。
 
-**Elsevier**
-- 在 Elsevier Developer Portal（dev.elsevier.com）用学校邮箱注册，申请 API key。
+**Elsevier**（2026-12 核实的入口）
+- 打开 dev.elsevier.com，点 "I want an API Key"，登录或注册 Elsevier 账号（建议用学校邮箱），创建一个 key（标签随意，例如 paper-download）。
+- 门户页面写明：key 本身不带来内容权限，要配合机构订阅使用，所以要在校园网或 VPN 下用。
 - 脚本调用：`https://api.elsevier.com/content/article/doi/<doi>?httpAccept=application/pdf`，请求头 `X-ELS-APIKey`。
 - 校外使用需要机构 token（insttoken），要通过图书馆或 Elsevier 申请。有的话填 `X-ELS-Insttoken`。
 - 权限检查接口：`/content/article/entitlement/doi/<doi>`。`check` 命令在配置了 key 时会自动调用。
 
-**Wiley**
-- 登录 Wiley Online Library 账户，在 Text and Data Mining 页面同意条款，获取 TDM token。
+**Wiley**（2026-12 核实的入口）
+- 打开 onlinelibrary.wiley.com/library-info/resources/text-and-datamining，展开 "Get a Text and Data Mining Token"，用 Wiley 账号登录（没有就先注册），接受 click-through TDM 许可，页面就会显示 token。
+- Wiley 说明：学术订阅用户可以免费对已订阅内容做非商业用途的 TDM。如果学校图书馆和 Wiley 另签了 TDM 协议，以学校协议为准。
+- Wiley 另外提供一个官方的 Python TDM 客户端（pip 可装），本脚本直接调用同一个 API，不依赖它。
 - 脚本调用：`https://api.wiley.com/onlinelibrary/tdm/v1/articles/<URL 编码的 doi>`，请求头 `Wiley-TDM-Client-Token`。
 
-**配置**：写在 `~/.paper-download/config.json`（不要放进任何代码仓库）：
+**录入（推荐）**：用户在自己的终端里运行下面的命令，粘贴密钥。输入不显示，只保存在本机：
+```
+python -I scripts/paperdl.py config set elsevier_api_key
+python -I scripts/paperdl.py config set wiley_tdm_token
+python -I scripts/paperdl.py config show      # 只显示是否已设置
+```
+
+**配置文件**：保存在 `~/.paper-download/config.json`（不要放进任何代码仓库）：
 ```json
 {
   "elsevier_api_key": "<key>",

@@ -61,8 +61,12 @@ CONFIG_FILE = HOME / "config.json"
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>{}]+", re.I)
 CHALLENGE_MARKERS = (b"just a moment", b"cf-chl", b"challenge-platform", b"captcha",
                      b"are you a robot", b"verify you are human", b"access denied")
-# a subscription article used to test IP-based entitlement at Springer Nature
-PROBE_DOI = "10.1038/s41560-019-0356-8"
+# subscription content used to test IP-based entitlement; entitlement differs per publisher
+# and per journal, so several publishers are probed
+PROBE_NATURE_DOI = "10.1038/s41560-019-0356-8"   # Nature Energy research article
+PROBE_IEEE_ARNUMBER = "7725528"                  # IEEE Trans. Power Syst. 2017 article
+PROBE_WILEY_DOI = "10.1002/2050-7038.12124"      # Int. Trans. Electr. Energy Syst. 2019 article
+CONFIG_KEYS = ("elsevier_api_key", "elsevier_insttoken", "wiley_tdm_token", "openalex_mailto")
 
 
 # ----------------------------------------------------------------------------- utils
@@ -291,18 +295,21 @@ def cmd_check(a) -> None:
     elif "cernet" in low or "as4538" in low or "southeast university" in low:
         hint = "CERNET - likely a Chinese university network (e.g., SEU)"
     out["network_hint"] = hint
-    st, _, _, body = http.get("https://www.nature.com/articles/" + PROBE_DOI.split("/", 1)[1], polite=False)
+    ent: dict[str, bool | None] = {}
+    # IEEE: the PDF endpoint returns a PDF only to entitled IP ranges (read first bytes only)
+    st, _, _, body = http.get(f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={PROBE_IEEE_ARNUMBER}",
+                              {"Accept": "application/pdf"}, limit=8, polite=False)
+    ent["ieee"] = body.startswith(b"%PDF") if st == 200 else None
+    # Springer Nature: a Nature Energy research article page
+    st, _, _, body = http.get("https://www.nature.com/articles/" + PROBE_NATURE_DOI.split("/", 1)[1], polite=False)
     page = body.decode("utf-8", "ignore")
-    entitled = None
+    sn = None
     if st == 200:
-        provided = re.search(r"Access provided by\s*<?[^<]{0,120}", page)
-        if 'data-test="download-pdf"' in page or provided:
-            entitled = True
+        if 'data-test="download-pdf"' in page or "Access provided by" in page:
+            sn = True
         elif "Access through your institution" in page or "Buy this article" in page:
-            entitled = False
-        if provided:
-            out["springer_nature_access_by"] = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", provided.group(0)))[:120]
-    out["springer_nature_entitled"] = entitled
+            sn = False
+    ent["springer_nature_nature_energy"] = sn
     cfg = config()
     if cfg.get("elsevier_api_key"):
         h = {"X-ELS-APIKey": cfg["elsevier_api_key"], "Accept": "application/json"}
@@ -310,11 +317,21 @@ def cmd_check(a) -> None:
             h["X-ELS-Insttoken"] = cfg["elsevier_insttoken"]
         st, _, _, body = http.get("https://api.elsevier.com/content/article/entitlement/doi/10.1016/j.apenergy.2020.115285", h, polite=False)
         try:
-            ent = json.loads(body)["entitlement-response"]["document-entitlement"]["entitled"]
+            ent_els = json.loads(body)["entitlement-response"]["document-entitlement"]["entitled"]
         except Exception:
-            ent = None
-        out["elsevier_entitled"] = ent
-    out["mode"] = "campus" if entitled else "off-campus"
+            ent_els = None
+        ent["elsevier_api"] = ent_els
+    if cfg.get("wiley_tdm_token"):
+        st, _, _, body = http.get("https://api.wiley.com/onlinelibrary/tdm/v1/articles/" + urllib.parse.quote(PROBE_WILEY_DOI, safe=""),
+                                  {"Wiley-TDM-Client-Token": cfg["wiley_tdm_token"]}, limit=8, polite=False)
+        ent["wiley_tdm"] = body.startswith(b"%PDF") if st == 200 else False
+    out["entitled"] = ent
+    if any(v for v in ent.values()):
+        out["mode"] = "campus"
+    elif hint != "unknown network":
+        out["mode"] = "campus-network (no probe entitled: check the specific journals)"
+    else:
+        out["mode"] = "off-campus"
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
@@ -364,6 +381,32 @@ def citation_pdf_url(http: Http, doi: str) -> tuple[str | None, str]:
     if m:
         return urllib.parse.urljoin(final, html.unescape(m.group(1))), "found citation_pdf_url"
     return None, f"no citation_pdf_url (HTTP {st})"
+
+
+def ieee_arnumber(http: Http, doi: str) -> str | None:
+    """doi.org redirects IEEE DOIs to ieeexplore.ieee.org/document/<arnumber>/."""
+    try:
+        st, final, ctype, body = http.get("https://doi.org/" + doi, {"Accept": "text/html"}, limit=200_000)
+    except Blocked:
+        return None
+    m = re.search(r"/document/(\d+)", final) or re.search(rb'"arnumber"\s*:\s*"?(\d+)', body or b"")
+    if not m:
+        return None
+    g = m.group(1)
+    return g.decode() if isinstance(g, bytes) else g
+
+
+def springer_paywalled(http: Http, doi: str) -> bool:
+    """True when the Springer Nature landing page offers to sell the article (no entitlement)."""
+    prefix, _, suffix = doi.partition("/")
+    url = f"https://www.nature.com/articles/{suffix}" if prefix == "10.1038" else f"https://link.springer.com/article/{doi}"
+    try:
+        st, _, _, body = http.get(url, {"Accept": "text/html"}, limit=600_000)
+    except Blocked:
+        return False
+    page = body.decode("utf-8", "ignore")
+    return st == 200 and any(k in page for k in ("Buy this article", "Buy article", "Subscribe to this journal")) \
+        and 'data-test="download-pdf"' not in page
 
 
 def publisher_candidates(doi: str) -> list[str]:
@@ -447,7 +490,22 @@ def fetch_one(http: Http, it: dict, dest: Path, cfg: dict) -> dict:
         tried.append(f"publisher: {note}")
         if data:
             return done(data, "publisher", url)
+    if publisher_candidates(doi) and springer_paywalled(http, doi):
+        it.update(status="not_subscribed", source="", file="", landing=f"https://doi.org/{doi}",
+                  note="this network's institution does not subscribe to this journal (publisher page shows a paywall); "
+                       "try the other institution's network/VPN or interlibrary loan | " + " | ".join(tried)[:400])
+        return it
     prefix = doi.split("/", 1)[0]
+    # 2b. IEEE Xplore: the PDF endpoint serves entitled (campus / VPN) IP ranges
+    if prefix == "10.1109":
+        arn = ieee_arnumber(http, doi)
+        if arn:
+            data, note = try_pdf(http, f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={arn}", min_pages=1)
+            tried.append(f"IEEE getPDF: {note}")
+            if data:
+                return done(data, "ieee", f"IEEE Xplore arnumber {arn}")
+        else:
+            tried.append("IEEE: arnumber not found")
     # 3. official TDM APIs
     if prefix == "10.1016" and cfg.get("elsevier_api_key"):
         h = {"X-ELS-APIKey": cfg["elsevier_api_key"]}
@@ -464,7 +522,11 @@ def fetch_one(http: Http, it: dict, dest: Path, cfg: dict) -> dict:
         if data:
             return done(data, "wiley_tdm", "Wiley TDM API")
     # 4. generic landing page (citation_pdf_url), skipped for hosts known to block scripts
-    if prefix not in ("10.1016", "10.1109", "10.1002", "10.1111"):
+    if prefix == "10.1016" and not cfg.get("elsevier_api_key"):
+        tried.append("Elsevier website blocks scripts: set an Elsevier API key (paperdl.py config set elsevier_api_key) or use the browser")
+    if prefix in ("10.1002", "10.1111", "10.1049") and not cfg.get("wiley_tdm_token"):
+        tried.append("Wiley website shows a bot check to scripts: set a Wiley TDM token (paperdl.py config set wiley_tdm_token) or use the browser")
+    if prefix not in ("10.1016", "10.1109", "10.1002", "10.1111", "10.1049"):
         url, note = citation_pdf_url(http, doi)
         tried.append(f"landing: {note}")
         if url:
@@ -503,7 +565,7 @@ def run_fetch(items: list[dict], dest: Path, a) -> list[dict]:
         except Exception as e:  # keep going
             it.update(status="failed", note=f"{type(e).__name__}: {e}"[:300])
         log_row(dest, it)
-        mark = {"downloaded": "OK ", "needs_browser": "-> ", "failed": "ERR"}.get(it["status"], "?  ")
+        mark = {"downloaded": "OK ", "needs_browser": "-> ", "not_subscribed": "NS ", "failed": "ERR"}.get(it["status"], "?  ")
         print(f"[{i}/{len(todo)}] {mark} {it['doi']} | {it['status']} | {it.get('source', '')} | {Path(it.get('file') or '').name}")
     if http.blocked:
         print("hosts paused for this run (bot check / rate limit):", ", ".join(f"{h} ({w})" for h, w in http.blocked.items()))
@@ -517,7 +579,7 @@ def cmd_fetch(a) -> None:
     dest = Path(a.dest).expanduser().resolve()
     done = run_fetch(man["items"], dest, a)
     save_json(Path(a.manifest), man)
-    left = [it for it in done if it["status"] in ("needs_browser", "failed")]
+    left = [it for it in done if it["status"] in ("needs_browser", "not_subscribed", "failed")]
     if left and not a.no_queue:
         n = queue_add(left, dest)
         print(f"queued {n} new item(s) -> {QUEUE_FILE}")
@@ -532,6 +594,8 @@ def summary(items: list[dict]) -> None:
     for it in items:
         if it.get("status") == "needs_browser":
             print(f"  needs browser: {it.get('landing')} | {it.get('title', '')[:60]}")
+        elif it.get("status") == "not_subscribed":
+            print(f"  not subscribed here: {it.get('landing')} | {it.get('title', '')[:60]}")
 
 
 # ----------------------------------------------------------------------------- queue
@@ -652,6 +716,36 @@ def cmd_bib(a) -> None:
     print(f"wrote {len(out)} entries -> {a.output}")
 
 
+# ----------------------------------------------------------------------------- config
+def cmd_config(a) -> None:
+    """Store API keys locally. Values are typed with hidden input and never printed."""
+    cfg = load_json(CONFIG_FILE, {})
+    if a.action == "show":
+        print(f"config file: {CONFIG_FILE}")
+        for k in CONFIG_KEYS:
+            src = "env" if os.environ.get(k.upper()) else ("file" if cfg.get(k) else "")
+            print(f"  {k}: {'set (' + src + ')' if src else 'not set'}")
+        return
+    if a.key not in CONFIG_KEYS:
+        sys.exit(f"unknown key {a.key}; choose one of {', '.join(CONFIG_KEYS)}")
+    if a.action == "unset":
+        cfg.pop(a.key, None)
+        save_json(CONFIG_FILE, cfg)
+        print(f"{a.key} removed")
+        return
+    import getpass
+    val = getpass.getpass(f"Paste {a.key} and press Enter (input is hidden): ").strip()
+    if not val:
+        sys.exit("nothing entered; unchanged")
+    cfg[a.key] = val
+    save_json(CONFIG_FILE, cfg)
+    try:
+        os.chmod(CONFIG_FILE, 0o600)
+    except Exception:
+        pass
+    print(f"{a.key} saved to {CONFIG_FILE} ({len(val)} characters)")
+
+
 # ----------------------------------------------------------------------------- cli
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -681,9 +775,12 @@ def main() -> None:
     p = sub.add_parser("bib", help="BibTeX for a manifest")
     p.add_argument("manifest")
     p.add_argument("-o", "--output", default="references.bib")
+    p = sub.add_parser("config", help="store API keys locally (hidden input)")
+    p.add_argument("action", choices=["show", "set", "unset"])
+    p.add_argument("key", nargs="?", default="")
     a = ap.parse_args()
     {"check": cmd_check, "resolve": cmd_resolve, "fetch": cmd_fetch, "queue": cmd_queue,
-     "organize": cmd_organize, "bib": cmd_bib}[a.cmd](a)
+     "organize": cmd_organize, "bib": cmd_bib, "config": cmd_config}[a.cmd](a)
 
 
 if __name__ == "__main__":

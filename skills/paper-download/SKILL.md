@@ -36,6 +36,10 @@ description: Download the full text (PDF) of journal and conference papers throu
   - `config.json` 是可选的 API 密钥配置（见 `references/publishers.md`）；
   - 也可以用环境变量 `PAPERDL_HOME` 指定状态目录。
 - 每个下载目录里会生成 `_download_log.csv`，记录每篇的状态、来源和文件名，也用来去重。
+- **API 密钥**由用户本人录入：
+  - 在用户的终端里运行 `paperdl.py config set elsevier_api_key`（或 `wiley_tdm_token`），用户粘贴密钥。输入不显示，Claude 不经手，也不要让用户把密钥贴到对话里。
+  - `config show` 只显示每个密钥是否已设置，不显示内容。
+  - 申请方法见 `references/publishers.md` 第 4 节。
 
 ## 工作流
 
@@ -46,9 +50,15 @@ description: Download the full text (PDF) of journal and conference papers throu
 ```
 python -I scripts/paperdl.py check
 ```
-输出 `mode`：
-- `campus`：Springer Nature 认出了机构权限；
-- `off-campus`：没认出。
+`check` 按出版社分别探测权限（`entitled`）：
+- IEEE；
+- Springer Nature（用的是一篇 Nature Energy 文章）；
+- 配置了密钥时，还会探测 Elsevier API 和 Wiley TDM。
+
+**同一所学校对不同期刊的订阅也不一样**，例如 TUM 订了 Nature 正刊，却没订 Nature Energy。所以 `mode` 只是总体判断：
+- `campus`：至少一家出版社认出了机构权限；
+- `campus-network (...)`：IP 是学校网络，但探测的几本刊都没权限，要看具体期刊；
+- `off-campus`：既不是学校网络，也没有权限。
 
 还会给出 IP 所属网络的提示：LRZ 对应 TUM 或 TUM VPN，CERNET 对应国内高校网络（例如东南大学）。把结果用一句话告诉用户。
 
@@ -67,12 +77,25 @@ python -I scripts/paperdl.py fetch <dest>/manifest.json --dest <dest>
 每篇按以下顺序尝试：
 1. OpenAlex 找到的开源 PDF（包括出版社 OA 版本和机构仓库里的作者版本）；
 2. 出版社直链：Nature 和 Springer；
-3. 官方 API：配置了 Elsevier key 或 Wiley TDM token 时使用；
-4. 落地页里的 `citation_pdf_url`（MDPI、Frontiers 等）。
+3. IEEE Xplore 的 PDF 接口（在校园网或 VPN 下可用，已实测）；
+4. 官方 API：配置了 Elsevier key 或 Wiley TDM token 时使用；
+5. 落地页里的 `citation_pdf_url`（MDPI、Frontiers 等）。
 
-都失败的标为 `needs_browser`，自动进入队列。脚本会校验结果确实是 PDF、不是登录页或单页预览，并命名为 `第一作者_年份_标题前几个词.pdf`。
+脚本会校验结果确实是 PDF、不是登录页或单页预览，并命名为 `第一作者_年份_标题前几个词.pdf`。
+
+结果状态：
+- `downloaded`：已下载。
+- `needs_browser`：出版社网站拦截脚本，而且没有配置对应的 API 密钥。处理方法见第 5 步。
+- `not_subscribed`：出版社页面显示付费墙，说明**当前网络所属的学校没订这本刊**。这种情况在浏览器里也打不开。处理方法：
+  1. 换另一所学校的网络或 VPN 再试（TUM 和东南大学的订阅不同）；
+  2. 通过图书馆的馆际互借、文献传递获取；
+  3. 向作者索取。
+- `failed`：出错，看 note 字段里的原因。
+
+除 `downloaded` 外，其余状态的论文都会自动进入队列。
 
 ### 5. 处理 `needs_browser`（浏览器通道）
+如果是 Elsevier 或 Wiley 的论文，而用户还没配置密钥，先建议用户申请（一次申请，以后在校园网下就能全自动下载）。在此之前，先走下面的浏览器通道。
 先用一张表告诉用户：哪些已经下好、哪些需要浏览器、为什么。然后按情况选一种做法：
 
 - **在校园网或全局 VPN 下**：在用户自己的浏览器里打开这些论文的 doi.org 链接，通常直接就是全文，点下载即可。

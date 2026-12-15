@@ -1,0 +1,4 @@
+interface:
+  display_name: "IEEE Transactions 论文写作与返修"
+  short_description: "按作者行文习惯撰写、返修和评审 IEEE 英文论文"
+  default_prompt: "使用 $ieee-trans-writing，以我最新保存的稿件为底稿，按批注修改指定章节，保留我的手改，并核对公式、术语和算例。"

@@ -33,6 +33,7 @@ skills/
 | [response-letter-scaffold](skills/response-letter-scaffold/) | 根据审稿意见生成 Word 版回复信框架（逐字转录、核对条数、回复处留空） |
 | [response-letter-fill](skills/response-letter-fill/) | 根据修改稿自动填写回复信：识别修改标记、对应到每条意见、撰写回复并插入原文摘录、最后做一致性检查 |
 | [paper-download](skills/paper-download/) | 用有权使用的渠道下载论文全文（开源副本、校园网/VPN 机构权限、官方 API、浏览器机构登录），自动命名归档，拿不到的进队列等回校园网补齐 |
+| [ieee-trans-writing](skills/ieee-trans-writing/) | 按作者的行文习惯撰写、返修和评审 IEEE Transactions 英文论文，Codex、Claude、Gemini 通用 |
 
 ---
 
@@ -114,3 +115,32 @@ skills/
 **适用范围**：运行在你自己电脑上的 AI 会话。只有本机发出的请求才带着校园网或 VPN 的 IP，云端会话只能拿到开源文献。
 
 **依赖**：Python 3.9+；推荐 `pip install playwright pymupdf`，用于浏览器通道和 PDF 校验；需要已安装 Chrome 或 Edge。
+
+---
+
+## ieee-trans-writing
+
+**作用**：撰写、润色、返修和评审 IEEE Transactions 英文论文（电力、能源、建模、优化、控制等方向）。规则来自作者已发表的论文、批注和逐句手改，重点是减少生僻、拗口和有 AI 味的表达。
+
+**内容**：
+- `SKILL.md`：动笔前要确定的事、12 条写作规则、按任务选读的参考文件
+- `references/`：行文习惯、各章节写法、建模与公式、算例分析、改写对照、返修流程、交叉评审、Word 与 IEEE 体例
+- `scripts/check_text.py`：检查术语、缩写、单位、英美拼写和句式是否一致，支持 `.docx`、`.tex`、`.md`、`.txt`
+- `scripts/inspect_docx.py`：查看 Word 里的公式、修订、批注和交叉引用，并能核对“拒绝全部修订后是否等于原稿”
+
+**通用**：同一个文件夹可用于三端，不依赖某个平台的专有工具。
+
+| 平台 | 安装位置或方式 | 调用 |
+|------|----------------|------|
+| Codex | `~/.codex/skills/` 或 `~/.agents/skills/` | `$ieee-trans-writing` |
+| Claude Code | `~/.claude/skills/` | `/ieee-trans-writing` |
+| Gemini CLI | `~/.gemini/skills/`，然后 `/skills reload` | 在对话中说明使用该 skill |
+| Gemini 网页版 | 上传 zip，`SKILL.md` 放在 zip 根目录 | 输入 `/` 或 `@` 选择 |
+| claude.ai | 上传 zip，zip 根目录是 `ieee-trans-writing` 文件夹 | 自动触发或点名使用 |
+
+**边界**：
+- 不编造文献、数据或其他模型的评审意见
+- 不覆盖作者原稿，未发表的稿件只发给作者同意的渠道
+- 回复信由 `response-letter-scaffold` 和 `response-letter-fill` 完成，这个 skill 负责改稿件
+
+**依赖**：写作部分无依赖；两个检查脚本需要 Python 3.9+，不需要第三方库。

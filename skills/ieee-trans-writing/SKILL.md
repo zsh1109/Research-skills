@@ -1,9 +1,11 @@
 ---
 name: ieee-trans-writing
-description: "按作者行文习惯撰写、修改、返修、评审 IEEE Transactions 英文论文（电力、能源、建模、优化、控制），含引言、贡献、推导、算例、摘要、结论、Word 批注和审稿意见。Draft, revise or review IEEE Trans papers in the author's style."
+description: "写、改、润色、返修或评审 IEEE Trans 论文时使用。用户说写一篇 trans、TPWRS、TSG、TII，或给出 IEEE 英文稿的 Word、LaTeX 文件、审稿意见要改稿，没点名也要用。涵盖引言、贡献、推导、算例、结论。不用于 Nature 系列或只写回复信。Use to draft, revise or review IEEE Transactions papers."
 ---
 
 # IEEE Transactions 论文写作、返修与评审
+
+All files here are UTF-8. In Windows PowerShell, read them with `Get-Content -Encoding UTF8`.
 
 用中文讨论，用英文写论文。本 Skill 在 Codex、Claude 和 Gemini 中通用，不依赖某个平台的专有工具。文中路径都从本 Skill 根目录起算。
 
